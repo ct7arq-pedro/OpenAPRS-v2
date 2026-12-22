@@ -4,9 +4,7 @@ import android.app.Application
 import android.location.Location
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.openaprs.app.data.AppDatabase
-import com.openaprs.app.data.MessageEntity
-import com.openaprs.app.data.StationEntity
+import com.openaprs.app.data.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -40,13 +38,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _lastLocation = MutableStateFlow<Location?>(null)
     val lastLocation: StateFlow<Location?> = _lastLocation.asStateFlow()
 
-    var onSendKiss: ((ByteArray) -> Boolean)? = null
+    // --- Transporte ---
+    private val _internetEnabled = MutableStateFlow(false)
+    val internetEnabled: StateFlow<Boolean> = _internetEnabled.asStateFlow()
+
+    private val _internetStatus = MutableStateFlow("APRS-IS desligado")
+    val internetStatus: StateFlow<String> = _internetStatus.asStateFlow()
+
+    private var radioSend: ((ByteArray) -> Boolean)? = null
+    private var internetClient: AprsIsClient? = null
+
+    private val router = TransportRouter(
+        isRadioConnected = { _isConnected.value },
+        sendRadio = { frame -> radioSend?.invoke(frame) == true },
+        isInternetConnected = { internetClient?.isConnected == true },
+        sendInternet = { frame ->
+            val line = KissAx25Encoder.toAprsIsLine(frame) ?: return@TransportRouter false
+            internetClient?.send(line) == true
+        }
+    )
 
     init {
         viewModelScope.launch {
             stationDao.purgeOlderThan(System.currentTimeMillis() - 24 * 3600 * 1000L)
         }
     }
+
+    fun setRadioSender(sender: (ByteArray) -> Boolean) { radioSend = sender }
 
     fun setConnectionStatus(status: String, connected: Boolean) {
         _connectionStatus.value = status
@@ -62,14 +80,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _rawLogs.value = (listOf(line) + _rawLogs.value).take(500)
     }
 
-    fun onPacketReceived(rawKiss: ByteArray) {
-        log("RX: " + rawKiss.joinToString(" ") { "%02X".format(it) })
+    // --- Internet: só ativa por ação do utilizador ---
+
+    fun enableInternet() {
+        if (_internetEnabled.value) return
+        val call = _callsign.value.substringBefore('-')
+        val pass = AprsIsPasscode.compute(call)
+        if (pass == null) {
+            _internetStatus.value = "Indicativo inválido para APRS-IS"
+            return
+        }
+        val client = AprsIsClient(
+            callsign = _callsign.value,
+            passcode = pass,
+            onPacketReceived = { frame -> onPacketReceived(frame, fromInternet = true) },
+            onStatusChanged = { msg, ok ->
+                _internetStatus.value = msg
+                if (!ok && _internetEnabled.value && msg.contains("desligado", ignoreCase = true)) {
+                    _internetEnabled.value = false
+                }
+            }
+        )
+        internetClient = client
+        _internetEnabled.value = true
+        router.setInternetEnabled(true)
+        client.connect()
+        log("APRS-IS: pedido de ligação (manual)")
+    }
+
+    fun disableInternet() {
+        _internetEnabled.value = false
+        router.setInternetEnabled(false)
+        internetClient?.disconnect()
+        internetClient = null
+        _internetStatus.value = "APRS-IS desligado"
+        log("APRS-IS: desligado pelo utilizador")
+    }
+
+    // --- RX ---
+
+    fun onPacketReceived(rawKiss: ByteArray, fromInternet: Boolean = false) {
+        log((if (fromInternet) "RX-IS: " else "RX: ") +
+                rawKiss.joinToString(" ") { "%02X".format(it) })
 
         when (val pkt = AprsParser.parseKissFrame(rawKiss)) {
             is AprsPacket.Position -> {
                 viewModelScope.launch {
                     stationDao.upsert(
-                        StationEntity(pkt.callsign, pkt.latitude, pkt.longitude, pkt.comment)
+                        StationEntity(
+                            callsign = pkt.callsign,
+                            latitude = pkt.latitude,
+                            longitude = pkt.longitude,
+                            comment = pkt.comment,
+                            viaInternet = fromInternet
+                        )
                     )
                 }
                 log("POS: ${pkt.callsign} -> %.5f, %.5f".format(pkt.latitude, pkt.longitude))
@@ -83,20 +147,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             recipient = pkt.recipient,
                             text = pkt.text,
                             msgId = pkt.msgId,
-                            isOutgoing = false
+                            isOutgoing = false,
+                            deliveryState = DeliveryState.ACKED
                         )
                     )
                 }
                 log("MSG: ${pkt.sender} -> ${pkt.recipient}: ${pkt.text}")
 
-                pkt.msgId?.takeIf { _isConnected.value }?.let { id ->
-                    sendAck(recipient = pkt.sender, msgId = id)
-                }
+                pkt.msgId?.let { id -> sendAck(recipient = pkt.sender, msgId = id) }
             }
 
             is AprsPacket.MessageAck -> {
                 log("ACK: ${pkt.from} confirmou msg ${pkt.ackId}")
-                viewModelScope.launch { messageDao.markAcked(pkt.ackId) }
+                viewModelScope.launch {
+                    messageDao.updateState(pkt.ackId, DeliveryState.ACKED, System.currentTimeMillis())
+                }
             }
 
             is AprsPacket.Unknown -> log("?? ${pkt.source}: ${pkt.payload.take(60)}")
@@ -112,18 +177,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             path = pathList(),
             aprsPayload = payload
         )
-        if (onSendKiss?.invoke(frame) == true) log("TX ACK: $payload")
+        val result = router.send(frame)
+        log("TX ACK via ${result.via ?: "nenhum"}: $payload" +
+                (result.reason?.let { " ($it)" } ?: ""))
     }
 
     fun sendMessage(dest: String, text: String): Boolean {
         val padded = dest.uppercase().padEnd(9, ' ').take(9)
         val msgId = (10..99).random().toString()
-        val payload = ":$padded:$text{$msgId"
+        val payload = ":$padded:$text{$msgId}"
         val frame = KissAx25Encoder.buildKissPacket(
             source = _callsign.value, path = pathList(), aprsPayload = payload
         )
-        val sent = onSendKiss?.invoke(frame) == true
-        if (sent) {
+        val result = router.send(frame)
+        if (result.sent) {
             viewModelScope.launch {
                 messageDao.insert(
                     MessageEntity(
@@ -131,13 +198,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         recipient = dest.uppercase(),
                         text = text,
                         msgId = msgId,
-                        isOutgoing = true
+                        isOutgoing = true,
+                        deliveryState = DeliveryState.SENT
                     )
                 )
             }
-            log("TX MSG: $payload")
+            log("TX MSG via ${result.via}: $payload")
+            startAckTimeout(msgId)
+            return true
+        } else {
+            log("ERRO TX MSG (${result.reason}): $payload")
+            return false
         }
-        return sent
     }
 
     fun sendBeacon(): Boolean {
@@ -146,12 +218,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val frame = KissAx25Encoder.buildKissPacket(
             source = _callsign.value, path = pathList(), aprsPayload = payload
         )
-        val sent = onSendKiss?.invoke(frame) == true
-        if (sent) log("TX BEACON: ${_callsign.value}>$payload")
-        return sent
+        val result = router.send(frame)
+        if (result.sent) log("TX BEACON via ${result.via}: ${_callsign.value}>$payload")
+        else log("ERRO TX BEACON (${result.reason})")
+        return result.sent
     }
 
     private fun pathList() = _digiPath.value.split(",")
         .map { it.trim() }
         .filter { it.isNotEmpty() }
+
+    // --- Retry e timeout de ACK ---
+
+    private fun startAckTimeout(msgId: String) {
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(30_000L)
+            val list = messages.value
+            val msg = list.firstOrNull { it.msgId == msgId && it.isOutgoing }
+            if (msg != null && msg.deliveryState == DeliveryState.SENT) {
+                log("Sem ACK para $msgId — reenviando")
+                val padded = msg.recipient.uppercase().padEnd(9, ' ').take(9)
+                val payload = ":$padded:${msg.text}{$msgId}"
+                val frame = KissAx25Encoder.buildKissPacket(
+                    source = _callsign.value, path = pathList(), aprsPayload = payload
+                )
+                val result = router.send(frame)
+                if (result.sent) {
+                    messageDao.incrementRetries(msgId)
+                    log("Retry TX via ${result.via}: $payload")
+                    startAckTimeout(msgId)
+                }
+            }
+        }
+    }
 }
