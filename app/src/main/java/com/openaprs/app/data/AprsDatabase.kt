@@ -10,8 +10,12 @@ data class StationEntity(
     val latitude: Double,
     val longitude: Double,
     val comment: String,
-    val lastHeard: Long = System.currentTimeMillis()
+    val lastHeard: Long = System.currentTimeMillis(),
+    val viaInternet: Boolean = false,
+    val tacticalName: String? = null
 )
+
+enum class DeliveryState { PENDING, SENT, ACKED, FAILED }
 
 @Entity(tableName = "messages")
 data class MessageEntity(
@@ -22,7 +26,9 @@ data class MessageEntity(
     val msgId: String?,
     val isOutgoing: Boolean,
     val timestamp: Long = System.currentTimeMillis(),
-    val acked: Boolean = false
+    val deliveryState: DeliveryState = DeliveryState.PENDING,
+    val retries: Int = 0,
+    val ackedAt: Long? = null
 )
 
 @Dao
@@ -45,13 +51,19 @@ interface MessageDao {
     @Insert
     suspend fun insert(message: MessageEntity): Long
 
-    @Query("UPDATE messages SET acked = 1 WHERE msgId = :msgId AND isOutgoing = 1")
-    suspend fun markAcked(msgId: String)
+    @Query("UPDATE messages SET deliveryState = :state, ackedAt = :ackedAt WHERE msgId = :msgId AND isOutgoing = 1")
+    suspend fun updateState(msgId: String, state: DeliveryState, ackedAt: Long? = null)
+
+    @Query("UPDATE messages SET retries = retries + 1 WHERE msgId = :msgId AND isOutgoing = 1")
+    suspend fun incrementRetries(msgId: String)
+
+    @Query("SELECT * FROM messages WHERE isOutgoing = 1 AND deliveryState = 'PENDING'")
+    suspend fun getPendingOutgoing(): List<MessageEntity>
 }
 
 @Database(
     entities = [StationEntity::class, MessageEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -66,7 +78,8 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "openaprs.db"
-                ).build().also { INSTANCE = it }
+                ).fallbackToDestructiveMigration()
+                    .build().also { INSTANCE = it }
             }
     }
 }
