@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -52,6 +53,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -71,8 +73,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.openaprs.app.data.DeliveryState
 import com.openaprs.app.data.MessageEntity
 
 class MainActivity : ComponentActivity() {
@@ -101,6 +105,9 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     val rawLogs by viewModel.rawLogs.collectAsStateWithLifecycle()
     val lastLocation by viewModel.lastLocation.collectAsStateWithLifecycle()
 
+    val internetEnabled by viewModel.internetEnabled.collectAsStateWithLifecycle()
+    val internetStatus by viewModel.internetStatus.collectAsStateWithLifecycle()
+
     var selectedTab by remember { mutableIntStateOf(0) }
     var showBleDialog by remember { mutableStateOf(false) }
     val scannedDevices = remember { mutableStateListOf<BluetoothDevice>() }
@@ -111,25 +118,54 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
             onStatusChanged = { s ->
                 viewModel.setConnectionStatus(s, s.contains("Pronto", ignoreCase = true))
             },
-            onPacketReceived = { rawKiss -> viewModel.onPacketReceived(rawKiss) }
+            onPacketReceived = { rawKiss -> viewModel.onPacketReceived(rawKiss, fromInternet = false) }
         )
     }
 
+    // Liga o sender do rádio ao ViewModel
     DisposableEffect(Unit) {
-        viewModel.onSendKiss = { bleManager.sendKissData(it) }
-        onDispose { viewModel.onSendKiss = null }
+        viewModel.setRadioSender { bleManager.sendKissData(it) }
+        onDispose { viewModel.setRadioSender { false } }
     }
 
+    // --- GPS contínuo com correção de permissão ---
     val gpsManager = remember { GpsManager(context) }
-    LaunchedEffect(Unit) {
-        gpsManager.locationFlow.collect { viewModel.setLastLocation(it) }
+    var gpsPermissionGranted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(gpsPermissionGranted) {
+        if (gpsPermissionGranted) {
+            gpsManager.locationFlow.collect { viewModel.setLastLocation(it) }
+        }
     }
 
+    val gpsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        gpsPermissionGranted = perms.values.any { it }
+    }
+
+    LaunchedEffect(Unit) {
+        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (fine != PackageManager.PERMISSION_GRANTED && coarse != PackageManager.PERMISSION_GRANTED) {
+            gpsPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        } else {
+            gpsPermissionGranted = true
+        }
+    }
+
+    // --- Foreground Service ---
     LaunchedEffect(connected) {
         if (connected) AprsBleService.start(context)
         else AprsBleService.stop(context)
     }
 
+    // --- Permissões Bluetooth / Notificações ---
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
@@ -148,7 +184,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                 },
                 actions = {
                     IconButton(
-                        enabled = connected && lastLocation != null,
+                        enabled = (connected || internetEnabled) && lastLocation != null,
                         onClick = { viewModel.sendBeacon() }
                     ) {
                         Icon(Icons.Default.MyLocation, contentDescription = "Beacon")
@@ -220,7 +256,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                 0 -> AprsMapScreen(stations = stations)
                 1 -> MessagesTab(
                     messages = messages,
-                    isConnected = connected,
+                    isConnected = connected || internetEnabled,
                     onSendMessage = { dest, txt -> viewModel.sendMessage(dest, txt) }
                 )
                 2 -> RawLogsTab(logs = rawLogs, onClear = viewModel::clearLogs)
@@ -228,7 +264,13 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                     callsign = callsign,
                     onCallsignChange = viewModel::setCallsign,
                     path = digiPath,
-                    onPathChange = viewModel::setDigiPath
+                    onPathChange = viewModel::setDigiPath,
+                    internetEnabled = internetEnabled,
+                    internetStatus = internetStatus,
+                    onToggleInternet = { enabled ->
+                        if (enabled) viewModel.enableInternet()
+                        else viewModel.disableInternet()
+                    }
                 )
             }
         }
@@ -275,11 +317,16 @@ fun MessagesTab(
                         )
                         Text(text = msg.text, style = MaterialTheme.typography.bodyMedium)
                         if (msg.isOutgoing) {
+                            val (label, color) = when (msg.deliveryState) {
+                                DeliveryState.PENDING -> "A enviar" to MaterialTheme.colorScheme.onSurfaceVariant
+                                DeliveryState.SENT -> "Enviado (sem ACK)" to MaterialTheme.colorScheme.tertiary
+                                DeliveryState.ACKED -> "Entregue" to MaterialTheme.colorScheme.primary
+                                DeliveryState.FAILED -> "Falhou" to MaterialTheme.colorScheme.error
+                            }
                             Text(
-                                text = if (msg.acked) "Entregue" else "A aguardar ACK",
+                                text = label + if (msg.retries > 0) " (tentativa ${msg.retries + 1})" else "",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (msg.acked) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = color
                             )
                         }
                     }
@@ -347,7 +394,10 @@ fun SettingsTab(
     callsign: String,
     onCallsignChange: (String) -> Unit,
     path: String,
-    onPathChange: (String) -> Unit
+    onPathChange: (String) -> Unit,
+    internetEnabled: Boolean,
+    internetStatus: String,
+    onToggleInternet: (Boolean) -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -368,6 +418,23 @@ fun SettingsTab(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+        Text("APRS-IS (Internet)", style = MaterialTheme.typography.titleMedium)
+        Text(
+            text = "Rádio tem sempre prioridade. Ativa isto só se quiseres enviar/receber via internet quando o rádio não está disponível.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = internetEnabled,
+                onCheckedChange = onToggleInternet
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(internetStatus, style = MaterialTheme.typography.bodySmall)
+        }
+
         Text(
             text = "Dica: no UV-5R Mini, ativa MENU > BLUETOOTH > BT SERIAL antes de ligar.",
             style = MaterialTheme.typography.bodySmall
