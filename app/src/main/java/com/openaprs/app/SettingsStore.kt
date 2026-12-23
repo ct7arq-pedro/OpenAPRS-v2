@@ -68,4 +68,8 @@ class SettingsStore(context: Context) {
     var keepScreenOn: Boolean
         get() = prefs.getBoolean("keepScreenOn", false)
         set(v) = prefs.edit().putBoolean("keepScreenOn", v).apply()
+
+    var forceBeaconNoTransport: Boolean
+        get() = prefs.getBoolean("forceBeaconNoTransport", false)
+        set(v) = prefs.edit().putBoolean("forceBeaconNoTransport", v).apply()
 }
