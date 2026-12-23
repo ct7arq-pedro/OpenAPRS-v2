@@ -66,6 +66,11 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     val rawLogs by viewModel.rawLogs.collectAsStateWithLifecycle()
     val lastLocation by viewModel.lastLocation.collectAsStateWithLifecycle()
 
+    val beaconFormat by viewModel.beaconFormat.collectAsStateWithLifecycle()
+    val beaconComment by viewModel.beaconComment.collectAsStateWithLifecycle()
+    val beaconIcon by viewModel.beaconIcon.collectAsStateWithLifecycle()
+    val beaconAuto by viewModel.beaconAuto.collectAsStateWithLifecycle()
+
     val internetEnabled by viewModel.internetEnabled.collectAsStateWithLifecycle()
     val internetStatus by viewModel.internetStatus.collectAsStateWithLifecycle()
 
@@ -115,13 +120,11 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
         }
     }
 
-    // --- Foreground Service ---
     LaunchedEffect(connected) {
         if (connected) AprsBleService.start(context)
         else AprsBleService.stop(context)
     }
 
-    // --- Permissões Bluetooth ---
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
@@ -209,7 +212,15 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                     internetStatus = internetStatus,
                     onToggleInternet = { enabled ->
                         if (enabled) viewModel.enableInternet() else viewModel.disableInternet()
-                    }
+                    },
+                    beaconFormat = beaconFormat,
+                    onBeaconFormatChange = viewModel::setBeaconFormat,
+                    beaconComment = beaconComment,
+                    onBeaconCommentChange = viewModel::setBeaconComment,
+                    beaconIcon = beaconIcon,
+                    onBeaconIconChange = viewModel::setBeaconIcon,
+                    beaconAuto = beaconAuto,
+                    onBeaconAutoChange = viewModel::setBeaconAuto
                 )
             }
         }
@@ -375,7 +386,15 @@ fun SettingsTab(
     onManualPasscodeChange: (String) -> Unit,
     internetEnabled: Boolean,
     internetStatus: String,
-    onToggleInternet: (Boolean) -> Unit
+    onToggleInternet: (Boolean) -> Unit,
+    beaconFormat: BeaconFormat,
+    onBeaconFormatChange: (BeaconFormat) -> Unit,
+    beaconComment: String,
+    onBeaconCommentChange: (String) -> Unit,
+    beaconIcon: String,
+    onBeaconIconChange: (String) -> Unit,
+    beaconAuto: BeaconAuto,
+    onBeaconAutoChange: (BeaconAuto) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -403,6 +422,64 @@ fun SettingsTab(
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
+        Text("Beacon", style = MaterialTheme.typography.titleMedium, color = AccentCyan)
+
+        Text("Formato", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                BeaconFormat.PLAIN to "Plain",
+                BeaconFormat.COMPRESSED to "Compressed",
+                BeaconFormat.MICE to "Mic-E"
+            ).forEach { (fmt, label) ->
+                FilterChip(
+                    selected = beaconFormat == fmt,
+                    onClick = { onBeaconFormatChange(fmt) },
+                    label = { Text(label) }
+                )
+            }
+        }
+
+        Text("Ícone", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                "/>" to "Carro",
+                ">-" to "Casa",
+                "/[" to "Pessoa",
+                "/b" to "Bicicleta"
+            ).forEach { (ico, label) ->
+                FilterChip(
+                    selected = beaconIcon == ico,
+                    onClick = { onBeaconIconChange(ico) },
+                    label = { Text(label) }
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = beaconComment,
+            onValueChange = onBeaconCommentChange,
+            label = { Text("Comentário (ex: OpenAPRS)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Text("Envio automático", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                BeaconAuto.OFF to "Off",
+                BeaconAuto.MIN5 to "5 min",
+                BeaconAuto.MIN15 to "15 min"
+            ).forEach { (auto, label) ->
+                FilterChip(
+                    selected = beaconAuto == auto,
+                    onClick = { onBeaconAutoChange(auto) },
+                    label = { Text(label) }
+                )
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
         Text("Internet (APRS-IS)", style = MaterialTheme.typography.titleMedium)
         Text(
             "O rádio tem sempre prioridade. Liga a internet apenas manualmente.",
@@ -413,99 +490,4 @@ fun SettingsTab(
             value = manualPasscode,
             onValueChange = onManualPasscodeChange,
             label = { Text("Passcode APRS-IS (opcional)") },
-            supportingText = { Text("Deixa vazio para calcular automaticamente pelo indicativo.") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(checked = internetEnabled, onCheckedChange = onToggleInternet)
-            Spacer(Modifier.width(8.dp))
-            Text(internetStatus, style = MaterialTheme.typography.bodySmall)
-        }
-
-        Text(
-            "No UV-5R Mini: ativa MENU > BLUETOOTH > BT SERIAL antes de ligar.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-fun RawLogsDialog(logs: List<String>, onClear: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Monitor KISS / AX.25") },
-        text = {
-            LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
-                items(logs) { log ->
-                    Text(
-                        text = log,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(vertical = 2.dp)
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Fechar") }
-        },
-        dismissButton = {
-            TextButton(onClick = onClear) { Text("Limpar") }
-        }
-    )
-}
-
-@SuppressLint("MissingPermission")
-@Composable
-fun BleScannerDialog(
-    context: Context,
-    devices: MutableList<BluetoothDevice>,
-    onDeviceSelected: (BluetoothDevice) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
-    val scanner = adapter?.bluetoothLeScanner
-
-    DisposableEffect(Unit) {
-        devices.clear()
-        val cb = object : ScanCallback() {
-            override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val dev = result.device
-                if (!dev.name.isNullOrBlank() && devices.none { it.address == dev.address }) {
-                    devices.add(dev)
-                }
-            }
-        }
-        scanner?.startScan(cb)
-        onDispose { scanner?.stopScan(cb) }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Selecionar Rádio BLE") },
-        text = {
-            if (devices.isEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text("A procurar dispositivos BLE...")
-                }
-            } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
-                    items(devices) { dev ->
-                        ListItem(
-                            headlineContent = { Text(dev.name ?: "Desconhecido") },
-                            supportingContent = { Text(dev.address) },
-                            modifier = Modifier.clickable { onDeviceSelected(dev) }
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
-        }
-    )
-}
+            supportingText = { Text("Deixa vazio para calcular automaticamente pelo
