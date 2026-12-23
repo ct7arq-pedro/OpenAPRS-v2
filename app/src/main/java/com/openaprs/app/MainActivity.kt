@@ -60,6 +60,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     val connected by viewModel.isConnected.collectAsStateWithLifecycle()
     val callsign by viewModel.callsign.collectAsStateWithLifecycle()
     val digiPath by viewModel.digiPath.collectAsStateWithLifecycle()
+    val manualPasscode by viewModel.manualPasscode.collectAsStateWithLifecycle()
     val stations by viewModel.stations.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val rawLogs by viewModel.rawLogs.collectAsStateWithLifecycle()
@@ -129,7 +130,6 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Barra de estado global
         StatusHeader(
             radioStatus = if (connected) "Ligado" else status,
             radioConnected = connected,
@@ -162,7 +162,6 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
             }
         )
 
-        // Barra de ações rápida (Beacon + Log)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -190,7 +189,6 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
             }
         }
 
-        // Conteúdo da aba selecionada
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (selectedTab) {
                 0 -> AprsMapScreen(stations = stations)
@@ -205,6 +203,8 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                     onCallsignChange = viewModel::setCallsign,
                     path = digiPath,
                     onPathChange = viewModel::setDigiPath,
+                    manualPasscode = manualPasscode,
+                    onManualPasscodeChange = viewModel::setManualPasscode,
                     internetEnabled = internetEnabled,
                     internetStatus = internetStatus,
                     onToggleInternet = { enabled ->
@@ -214,7 +214,6 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
             }
         }
 
-        // Bottom navigation (4 abas)
         NavigationBar(containerColor = SurfaceDark) {
             NavigationBarItem(
                 selected = selectedTab == 0,
@@ -372,6 +371,8 @@ fun SettingsTab(
     onCallsignChange: (String) -> Unit,
     path: String,
     onPathChange: (String) -> Unit,
+    manualPasscode: String,
+    onManualPasscodeChange: (String) -> Unit,
     internetEnabled: Boolean,
     internetStatus: String,
     onToggleInternet: (Boolean) -> Unit
@@ -407,6 +408,14 @@ fun SettingsTab(
             "O rádio tem sempre prioridade. Liga a internet apenas manualmente.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            value = manualPasscode,
+            onValueChange = onManualPasscodeChange,
+            label = { Text("Passcode APRS-IS (opcional)") },
+            supportingText = { Text("Deixa vazio para calcular automaticamente pelo indicativo.") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Switch(checked = internetEnabled, onCheckedChange = onToggleInternet)
