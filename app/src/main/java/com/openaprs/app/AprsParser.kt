@@ -5,23 +5,30 @@ sealed class AprsPacket {
         val callsign: String,
         val latitude: Double,
         val longitude: Double,
-        val comment: String
+        val comment: String,
+        val path: List<String> = emptyList()
     ) : AprsPacket()
 
     data class Message(
         val sender: String,
         val recipient: String,
         val text: String,
-        val msgId: String?
+        val msgId: String?,
+        val path: List<String> = emptyList()
     ) : AprsPacket()
 
     data class MessageAck(
         val from: String,
         val to: String,
-        val ackId: String
+        val ackId: String,
+        val path: List<String> = emptyList()
     ) : AprsPacket()
 
-    data class Unknown(val source: String, val payload: String) : AprsPacket()
+    data class Unknown(
+        val source: String,
+        val payload: String,
+        val path: List<String> = emptyList()
+    ) : AprsPacket()
 }
 
 object AprsParser {
@@ -30,10 +37,21 @@ object AprsParser {
         val ax25 = unescapeKiss(rawKiss)
         if (ax25.size < 16) return null
 
-        val srcCall = decodeCallsign(ax25.subList(7, 14).toByteArray())
-        var idx = 13
-        while (idx + 7 < ax25.size && (ax25[idx].toInt() and 0x01) == 0) idx += 7
-        val payloadStart = idx + 3
+        val calls = mutableListOf<String>()
+        var idx = 0
+        while (idx + 7 <= ax25.size) {
+            val block = ax25.subList(idx, idx + 7).toByteArray()
+            calls.add(decodeCallsign(block))
+            val last = (block[6].toInt() and 0x01) == 1
+            idx += 7
+            if (last) break
+        }
+        if (calls.size < 2) return null
+
+        val srcCall = calls[1]
+        val path = if (calls.size > 2) calls.drop(2) else emptyList()
+
+        val payloadStart = idx + 2
         if (payloadStart >= ax25.size) return null
 
         val payload = String(
@@ -43,23 +61,23 @@ object AprsParser {
         if (payload.isEmpty()) return null
 
         return when {
-            payload.startsWith(":") -> parseMessage(srcCall, payload)
-            payload[0] in "!=" -> parsePosition(srcCall, payload)
-            payload[0] in "@/'" -> parsePosition(srcCall, payload)
-            else -> AprsPacket.Unknown(srcCall, payload)
+            payload.startsWith(":") -> parseMessage(srcCall, payload, path)
+            payload[0] in "!=" -> parsePosition(srcCall, payload, path)
+            payload[0] in "@/'" -> parsePosition(srcCall, payload, path)
+            else -> AprsPacket.Unknown(srcCall, payload, path)
         }
     }
 
-    private fun parseMessage(sender: String, payload: String): AprsPacket {
-        if (payload.length < 11) return AprsPacket.Unknown(sender, payload)
+    private fun parseMessage(sender: String, payload: String, path: List<String>): AprsPacket {
+        if (payload.length < 11) return AprsPacket.Unknown(sender, payload, path)
         val addressee = payload.substring(1, 10).trim()
-        if (payload[10] != ':') return AprsPacket.Unknown(sender, payload)
+        if (payload[10] != ':') return AprsPacket.Unknown(sender, payload, path)
         val body = payload.substring(11)
 
         if (body.startsWith("ack", ignoreCase = true) && body.length > 3) {
             val ackId = body.substring(3).trim()
             if (ackId.isNotEmpty() && ackId.all { it.isLetterOrDigit() }) {
-                return AprsPacket.MessageAck(sender, addressee, ackId)
+                return AprsPacket.MessageAck(sender, addressee, ackId, path)
             }
         }
 
@@ -69,14 +87,15 @@ object AprsParser {
                 sender = sender,
                 recipient = addressee,
                 text = body.substring(0, brace),
-                msgId = body.substring(brace + 1).trim().takeIf { it.isNotEmpty() }
+                msgId = body.substring(brace + 1).trim().takeIf { it.isNotEmpty() },
+                path = path
             )
         } else {
-            AprsPacket.Message(sender, addressee, body, null)
+            AprsPacket.Message(sender, addressee, body, null, path)
         }
     }
 
-    private fun parsePosition(callsign: String, payload: String): AprsPacket? {
+    private fun parsePosition(callsign: String, payload: String, path: List<String>): AprsPacket? {
         val uncompressedRegex = Regex(
             """[!=/@'](\d{2})(\d{2}\.\d{2})([NS]).(\d{3})(\d{2}\.\d{2})([EW]).(.*)"""
         )
@@ -86,7 +105,7 @@ object AprsParser {
             if (latDir == "S") lat = -lat
             var lon = lonDeg.toDouble() + lonMin.toDouble() / 60.0
             if (lonDir == "W") lon = -lon
-            return AprsPacket.Position(callsign, lat, lon, comment.trim())
+            return AprsPacket.Position(callsign, lat, lon, comment.trim(), path)
         }
 
         if (payload.length >= 14 && payload[0] == '!' && payload[1] in "/\\") {
@@ -96,7 +115,7 @@ object AprsParser {
                 val lat = 90.0 - decodeBase91(latB91) / 380_926.0
                 val lon = -180.0 + decodeBase91(lonB91) / 190_463.0
                 val comment = if (payload.length > 14) payload.substring(14).trim() else ""
-                return AprsPacket.Position(callsign, lat, lon, comment)
+                return AprsPacket.Position(callsign, lat, lon, comment, path)
             }
         }
         return null
