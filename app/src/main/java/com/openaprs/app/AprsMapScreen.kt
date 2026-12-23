@@ -26,7 +26,6 @@ fun AprsMapScreen(stations: List<StationEntity>) {
                 controller.setZoom(11.0)
                 controller.setCenter(GeoPoint(41.555, -8.785))
 
-                // Impede que o layout pai (Column/Scaffold) intercete os gestos do mapa
                 setOnTouchListener { v, event ->
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN,
@@ -51,14 +50,13 @@ fun AprsMapScreen(stations: List<StationEntity>) {
                     title = station.callsign
                     snippet = station.comment
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                    // Ícone conforme o primeiro carácter do comentário (símbolo APRS)
                     val sym = station.comment.firstOrNull()
                     icon = when (sym) {
-                        '>' -> context.getDrawable(android.R.drawable.ic_menu_directions)
-                        '-' -> context.getDrawable(android.R.drawable.ic_menu_myplaces)
-                        '[' -> context.getDrawable(android.R.drawable.ic_menu_my_calendar)
-                        'b' -> context.getDrawable(android.R.drawable.ic_menu_compass)
-                        else -> context.getDrawable(android.R.drawable.ic_menu_mylocation)
+                        '>' -> mapView.context.getDrawable(android.R.drawable.ic_menu_directions)
+                        '-' -> mapView.context.getDrawable(android.R.drawable.ic_menu_myplaces)
+                        '[' -> mapView.context.getDrawable(android.R.drawable.ic_menu_my_calendar)
+                        'b' -> mapView.context.getDrawable(android.R.drawable.ic_menu_compass)
+                        else -> mapView.context.getDrawable(android.R.drawable.ic_menu_mylocation)
                     }
                 }
                 mapView.overlays.add(marker)
