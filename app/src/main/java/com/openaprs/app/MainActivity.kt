@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -65,6 +66,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     val stations by viewModel.stations.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val rawLogs by viewModel.rawLogs.collectAsStateWithLifecycle()
+    val lastActivity by viewModel.lastActivity.collectAsStateWithLifecycle()
     val lastLocation by viewModel.lastLocation.collectAsStateWithLifecycle()
 
     val useManualPosition by viewModel.useManualPosition.collectAsStateWithLifecycle()
@@ -80,6 +82,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     val retryWaitSec by viewModel.retryWaitSec.collectAsStateWithLifecycle()
     val retryCopies by viewModel.retryCopies.collectAsStateWithLifecycle()
     val longMessages by viewModel.longMessages.collectAsStateWithLifecycle()
+    val keepScreenOn by viewModel.keepScreenOn.collectAsStateWithLifecycle()
 
     val internetEnabled by viewModel.internetEnabled.collectAsStateWithLifecycle()
     val internetStatus by viewModel.internetStatus.collectAsStateWithLifecycle()
@@ -90,6 +93,19 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     var showWhoHeardDialog by remember { mutableStateOf(false) }
     var showManualPosDialog by remember { mutableStateOf(false) }
     val scannedDevices = remember { mutableStateListOf<BluetoothDevice>() }
+
+    // Keep screen on
+    val activity = context as? ComponentActivity
+    DisposableEffect(keepScreenOn) {
+        if (keepScreenOn) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     val bleManager = remember {
         BleTncManager(
@@ -176,35 +192,45 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
             }
         )
 
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
-            Text(
-                text = callsign + if (useManualPosition) " (manual)" else "",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = AccentCyan,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = { showManualPosDialog = true }) {
-                Icon(Icons.Default.Place, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Posição")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = callsign + if (useManualPosition) " (manual)" else "",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = AccentCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { showManualPosDialog = true }) {
+                    Icon(Icons.Default.Place, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Posição")
+                }
+                TextButton(onClick = { showLogDialog = true }) {
+                    Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Log")
+                }
+                FilledIconButton(
+                    enabled = (connected || internetEnabled) && (lastLocation != null || useManualPosition),
+                    onClick = { viewModel.sendBeacon() },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.Default.MyLocation, contentDescription = "Enviar Beacon")
+                }
             }
-            TextButton(onClick = { showLogDialog = true }) {
-                Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Log")
-            }
-            FilledIconButton(
-                enabled = (connected || internetEnabled) && (lastLocation != null || useManualPosition),
-                onClick = { viewModel.sendBeacon() },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(Icons.Default.MyLocation, contentDescription = "Enviar Beacon")
+            if (lastActivity.isNotBlank()) {
+                Text(
+                    text = lastActivity,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    fontFamily = FontFamily.Monospace
+                )
             }
         }
 
@@ -246,7 +272,9 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                     retryCopies = retryCopies,
                     onRetryCopiesChange = viewModel::setRetryCopies,
                     longMessages = longMessages,
-                    onLongMessagesChange = viewModel::setLongMessages
+                    onLongMessagesChange = viewModel::setLongMessages,
+                    keepScreenOn = keepScreenOn,
+                    onKeepScreenOnChange = viewModel::setKeepScreenOn
                 )
             }
         }
@@ -573,7 +601,9 @@ fun SettingsTab(
     retryCopies: Int,
     onRetryCopiesChange: (Int) -> Unit,
     longMessages: LongMessageMode,
-    onLongMessagesChange: (LongMessageMode) -> Unit
+    onLongMessagesChange: (LongMessageMode) -> Unit,
+    keepScreenOn: Boolean,
+    onKeepScreenOnChange: (Boolean) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -598,6 +628,12 @@ fun SettingsTab(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = keepScreenOn, onCheckedChange = onKeepScreenOnChange)
+            Spacer(Modifier.width(8.dp))
+            Text("Manter ecrã ligado", style = MaterialTheme.typography.bodyMedium)
+        }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
