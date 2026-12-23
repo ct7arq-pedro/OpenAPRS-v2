@@ -83,6 +83,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     val retryCopies by viewModel.retryCopies.collectAsStateWithLifecycle()
     val longMessages by viewModel.longMessages.collectAsStateWithLifecycle()
     val keepScreenOn by viewModel.keepScreenOn.collectAsStateWithLifecycle()
+    val forceBeaconNoTransport by viewModel.forceBeaconNoTransport.collectAsStateWithLifecycle()
 
     val internetEnabled by viewModel.internetEnabled.collectAsStateWithLifecycle()
     val internetStatus by viewModel.internetStatus.collectAsStateWithLifecycle()
@@ -94,7 +95,6 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     var showManualPosDialog by remember { mutableStateOf(false) }
     val scannedDevices = remember { mutableStateListOf<BluetoothDevice>() }
 
-    // Keep screen on
     val activity = context as? ComponentActivity
     DisposableEffect(keepScreenOn) {
         if (keepScreenOn) {
@@ -216,7 +216,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                     Text("Log")
                 }
                 FilledIconButton(
-                    enabled = (connected || internetEnabled) && (lastLocation != null || useManualPosition),
+                    enabled = lastLocation != null || useManualPosition,
                     onClick = { viewModel.sendBeacon() },
                     modifier = Modifier.size(36.dp)
                 ) {
@@ -274,7 +274,9 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                     longMessages = longMessages,
                     onLongMessagesChange = viewModel::setLongMessages,
                     keepScreenOn = keepScreenOn,
-                    onKeepScreenOnChange = viewModel::setKeepScreenOn
+                    onKeepScreenOnChange = viewModel::setKeepScreenOn,
+                    forceBeaconNoTransport = forceBeaconNoTransport,
+                    onForceBeaconNoTransportChange = viewModel::setForceBeaconNoTransport
                 )
             }
         }
@@ -603,7 +605,9 @@ fun SettingsTab(
     longMessages: LongMessageMode,
     onLongMessagesChange: (LongMessageMode) -> Unit,
     keepScreenOn: Boolean,
-    onKeepScreenOnChange: (Boolean) -> Unit
+    onKeepScreenOnChange: (Boolean) -> Unit,
+    forceBeaconNoTransport: Boolean,
+    onForceBeaconNoTransportChange: (Boolean) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -633,6 +637,12 @@ fun SettingsTab(
             Switch(checked = keepScreenOn, onCheckedChange = onKeepScreenOnChange)
             Spacer(Modifier.width(8.dp))
             Text("Manter ecrã ligado", style = MaterialTheme.typography.bodyMedium)
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = forceBeaconNoTransport, onCheckedChange = onForceBeaconNoTransportChange)
+            Spacer(Modifier.width(8.dp))
+            Text("Forçar Beacon sem rádio/internet (só log)", style = MaterialTheme.typography.bodyMedium)
         }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
