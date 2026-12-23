@@ -38,6 +38,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.openaprs.app.data.DeliveryState
 import com.openaprs.app.data.MessageEntity
 import com.openaprs.app.data.StationEntity
+import kotlin.math.*
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,6 +71,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     val beaconComment by viewModel.beaconComment.collectAsStateWithLifecycle()
     val beaconIcon by viewModel.beaconIcon.collectAsStateWithLifecycle()
     val beaconAuto by viewModel.beaconAuto.collectAsStateWithLifecycle()
+    val lastBeaconHeardBy by viewModel.lastBeaconHeardBy.collectAsStateWithLifecycle()
 
     val internetEnabled by viewModel.internetEnabled.collectAsStateWithLifecycle()
     val internetStatus by viewModel.internetStatus.collectAsStateWithLifecycle()
@@ -77,6 +79,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var showBleDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
+    var showWhoHeardDialog by remember { mutableStateOf(false) }
     val scannedDevices = remember { mutableStateListOf<BluetoothDevice>() }
 
     val bleManager = remember {
@@ -200,7 +203,11 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                     isConnected = connected || internetEnabled,
                     onSendMessage = { dest, txt -> viewModel.sendMessage(dest, txt) }
                 )
-                2 -> StationsTab(stations = stations)
+                2 -> StationsTab(
+                    stations = stations,
+                    myLocation = lastLocation,
+                    onShowWhoHeard = { showWhoHeardDialog = true }
+                )
                 3 -> SettingsTab(
                     callsign = callsign,
                     onCallsignChange = viewModel::setCallsign,
@@ -268,35 +275,111 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     if (showLogDialog) {
         RawLogsDialog(logs = rawLogs, onClear = viewModel::clearLogs, onDismiss = { showLogDialog = false })
     }
+
+    if (showWhoHeardDialog) {
+        AlertDialog(
+            onDismissRequest = { showWhoHeardDialog = false },
+            title = { Text("Quem me ouviu") },
+            text = {
+                if (lastBeaconHeardBy.isEmpty()) {
+                    Text("Sem digipeaters registados ainda. Envia um beacon e espera por repetição.")
+                } else {
+                    Column {
+                        Text("Último beacon repetido por:", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(8.dp))
+                        lastBeaconHeardBy.forEach { call ->
+                            Text("• $call", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showWhoHeardDialog = false }) { Text("Fechar") }
+            }
+        )
+    }
+}
+
+private fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val r = 6371.0
+    val dLat = Math.toRadians(lat2 - lat1)
+    val dLon = Math.toRadians(lon2 - lon1)
+    val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+            sin(dLon / 2) * sin(dLon / 2)
+    val c = 2 * atan2(sqrt(a), sqrt(1 - a))
+    return r * c
 }
 
 @Composable
-fun StationsTab(stations: List<StationEntity>) {
-    if (stations.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Sem estações ouvidas ainda.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        return
-    }
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-        items(stations) { st ->
-            ListItem(
-                headlineContent = { Text(st.callsign, fontWeight = FontWeight.Bold) },
-                supportingContent = {
-                    Column {
-                        Text(st.comment, style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            "%.4f, %.4f %s".format(
-                                st.latitude, st.longitude,
-                                if (st.viaInternet) "(Internet)" else "(Rádio)"
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+fun StationsTab(
+    stations: List<StationEntity>,
+    myLocation: android.location.Location?,
+    onShowWhoHeard: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                "Estações (${stations.size})",
+                style = MaterialTheme.typography.titleMedium,
+                color = AccentCyan
             )
-            HorizontalDivider()
+            TextButton(onClick = onShowWhoHeard) {
+                Icon(Icons.Default.Hearing, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Quem me ouviu")
+            }
+        }
+
+        if (stations.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Sem estações ouvidas ainda.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            return@Column
+        }
+
+        val sorted = if (myLocation != null) {
+            stations.sortedBy { st ->
+                distanceKm(myLocation.latitude, myLocation.longitude, st.latitude, st.longitude)
+            }
+        } else {
+            stations
+        }
+
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
+            items(sorted) { st ->
+                val distText = if (myLocation != null) {
+                    val d = distanceKm(myLocation.latitude, myLocation.longitude, st.latitude, st.longitude)
+                    if (d < 1.0) "%.0f m".format(d * 1000) else "%.1f km".format(d)
+                } else null
+
+                ListItem(
+                    headlineContent = { Text(st.callsign, fontWeight = FontWeight.Bold) },
+                    supportingContent = {
+                        Column {
+                            if (st.comment.isNotBlank()) {
+                                Text(st.comment, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text(
+                                buildString {
+                                    append("%.4f, %.4f".format(st.latitude, st.longitude))
+                                    append(if (st.viaInternet) " • Internet" else " • Rádio")
+                                    if (distText != null) append(" • $distText")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+                HorizontalDivider()
+            }
         }
     }
 }
