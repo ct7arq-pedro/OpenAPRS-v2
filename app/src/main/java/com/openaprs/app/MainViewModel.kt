@@ -32,6 +32,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _rawLogs = MutableStateFlow<List<String>>(emptyList())
     val rawLogs: StateFlow<List<String>> = _rawLogs.asStateFlow()
 
+    private val _lastActivity = MutableStateFlow("")
+    val lastActivity: StateFlow<String> = _lastActivity.asStateFlow()
+
     private val _connectionStatus = MutableStateFlow("Desligado")
     val connectionStatus: StateFlow<String> = _connectionStatus.asStateFlow()
 
@@ -49,6 +52,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _lastLocation = MutableStateFlow<Location?>(null)
     val lastLocation: StateFlow<Location?> = _lastLocation.asStateFlow()
+
+    private val _useManualPosition = MutableStateFlow(settings.useManualPosition)
+    val useManualPosition: StateFlow<Boolean> = _useManualPosition.asStateFlow()
+
+    private val _manualLat = MutableStateFlow(settings.manualLat)
+    val manualLat: StateFlow<Double> = _manualLat.asStateFlow()
+
+    private val _manualLon = MutableStateFlow(settings.manualLon)
+    val manualLon: StateFlow<Double> = _manualLon.asStateFlow()
 
     private val _beaconFormat = MutableStateFlow(settings.beaconFormat)
     val beaconFormat: StateFlow<BeaconFormat> = _beaconFormat.asStateFlow()
@@ -73,6 +85,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _longMessages = MutableStateFlow(settings.longMessages)
     val longMessages: StateFlow<LongMessageMode> = _longMessages.asStateFlow()
+
+    private val _keepScreenOn = MutableStateFlow(settings.keepScreenOn)
+    val keepScreenOn: StateFlow<Boolean> = _keepScreenOn.asStateFlow()
 
     private var autoBeaconJob: Job? = null
     private var lastPositionRequestBeaconAt = 0L
@@ -100,7 +115,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             stationDao.purgeOlderThan(System.currentTimeMillis() - 24 * 3600 * 1000L)
         }
-        // Se o beacon auto estava ligado nas settings, reinicia o ciclo
         if (_beaconAuto.value != BeaconAuto.OFF) restartAutoBeacon()
     }
 
@@ -127,7 +141,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setLastLocation(loc: Location) { _lastLocation.value = loc }
-    fun clearLogs() { _rawLogs.value = emptyList() }
+    fun clearLogs() { _rawLogs.value = emptyList(); _lastActivity.value = "" }
+
+    fun setUseManualPosition(value: Boolean) {
+        _useManualPosition.value = value
+        settings.useManualPosition = value
+    }
+
+    fun setManualPosition(lat: Double, lon: Double) {
+        _manualLat.value = lat
+        _manualLon.value = lon
+        settings.manualLat = lat
+        settings.manualLon = lon
+        _useManualPosition.value = true
+        settings.useManualPosition = true
+    }
 
     fun setBeaconFormat(value: BeaconFormat) {
         _beaconFormat.value = value
@@ -165,6 +193,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settings.longMessages = value
     }
 
+    fun setKeepScreenOn(value: Boolean) {
+        _keepScreenOn.value = value
+        settings.keepScreenOn = value
+    }
+
     private fun restartAutoBeacon() {
         autoBeaconJob?.cancel()
         autoBeaconJob = null
@@ -176,15 +209,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         autoBeaconJob = viewModelScope.launch {
             while (isActive) {
                 delay(intervalMs)
-                if (_lastLocation.value != null && (_isConnected.value || _internetEnabled.value)) {
+                if (hasPosition() && (_isConnected.value || _internetEnabled.value)) {
                     sendBeacon()
                 }
             }
         }
     }
 
+    private fun hasPosition(): Boolean =
+        if (_useManualPosition.value) true else _lastLocation.value != null
+
     private fun log(line: String) {
         _rawLogs.value = (listOf(line) + _rawLogs.value).take(500)
+        _lastActivity.value = line
     }
 
     fun enableInternet() {
@@ -358,8 +395,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendBeacon(): Boolean {
-        val loc = _lastLocation.value ?: return false
-        val payload = buildBeaconPayload(loc)
+        val pos = resolvePosition() ?: return false
+        val payload = buildBeaconPayload(pos.first, pos.second)
         val frame = KissAx25Encoder.buildKissPacket(
             source = _callsign.value, path = pathList(), aprsPayload = payload
         )
@@ -369,7 +406,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return result.sent
     }
 
-    private fun buildBeaconPayload(loc: Location): String {
+    private fun resolvePosition(): Pair<Double, Double>? {
+        return if (_useManualPosition.value) {
+            Pair(_manualLat.value, _manualLon.value)
+        } else {
+            _lastLocation.value?.let { Pair(it.latitude, it.longitude) }
+        }
+    }
+
+    private fun buildBeaconPayload(lat: Double, lon: Double): String {
         val comment = buildString {
             append(_beaconIcon.value)
             if (_beaconComment.value.isNotBlank()) {
@@ -378,20 +423,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         return when (_beaconFormat.value) {
-            BeaconFormat.PLAIN -> GpsManager.formatAprsPosition(loc, comment)
-            BeaconFormat.COMPRESSED -> encodeCompressed(loc, comment)
-            BeaconFormat.MICE -> encodeMicE(loc, comment)
+            BeaconFormat.PLAIN -> formatPlain(lat, lon, comment)
+            BeaconFormat.COMPRESSED -> encodeCompressed(lat, lon, comment)
+            BeaconFormat.MICE -> encodeMicE(lat, lon, comment)
         }
     }
 
-    private fun encodeCompressed(loc: Location, comment: String): String {
-        val lat = ((90.0 - loc.latitude) * 380_926.0).toLong().coerceIn(0, 7_529_536)
-        val lon = ((loc.longitude + 180.0) * 190_463.0).toLong().coerceIn(0, 7_529_536)
-        val latStr = encodeBase91(lat, 4)
-        val lonStr = encodeBase91(lon, 4)
+    private fun formatPlain(lat: Double, lon: Double, comment: String): String {
+        val latDir = if (lat >= 0) "N" else "S"
+        val lonDir = if (lon >= 0) "E" else "W"
+        val absLat = kotlin.math.abs(lat)
+        val absLon = kotlin.math.abs(lon)
+        val latDeg = absLat.toInt()
+        val latMin = (absLat - latDeg) * 60.0
+        val lonDeg = absLon.toInt()
+        val lonMin = (absLon - lonDeg) * 60.0
+        return "!%02d%05.2f%s/%03d%05.2f%s%s".format(
+            latDeg, latMin, latDir, lonDeg, lonMin, lonDir, comment
+        )
+    }
+
+    private fun encodeCompressed(lat: Double, lon: Double, comment: String): String {
+        val latV = ((90.0 - lat) * 380_926.0).toLong().coerceIn(0, 7_529_536)
+        val lonV = ((lon + 180.0) * 190_463.0).toLong().coerceIn(0, 7_529_536)
+        val latStr = encodeBase91(latV, 4)
+        val lonStr = encodeBase91(lonV, 4)
         val symbol = _beaconIcon.value.firstOrNull() ?: '>'
-        val cs = ' '
-        return "!/$latStr$lonStr$cs$symbol$comment"
+        return "!/$latStr$lonStr $symbol$comment"
     }
 
     private fun encodeBase91(value: Long, len: Int): String {
@@ -404,17 +462,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return String(chars)
     }
 
-    private fun encodeMicE(loc: Location, comment: String): String {
-        val lat = loc.latitude
-        val lon = loc.longitude
+    private fun encodeMicE(lat: Double, lon: Double, comment: String): String {
         val latDeg = lat.toInt()
         val lonDeg = lon.toInt()
         val latMin = ((lat - latDeg) * 60.0).toInt()
         val lonMin = ((lon - lonDeg) * 60.0).toInt()
         val latL = latDeg % 10
-        val lonH = (lonDeg / 10)
+        val lonH = lonDeg / 10
         val lonL = lonDeg % 10
-
         fun d(digit: Int): Char = ('0' + digit)
         val bytes = CharArray(9)
         bytes[0] = d(latL)
