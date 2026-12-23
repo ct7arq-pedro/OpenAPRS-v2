@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 
 enum class BeaconFormat { PLAIN, COMPRESSED, MICE }
 enum class BeaconAuto { OFF, MIN5, MIN15 }
+enum class LongMessageMode { OFF, AUTOMATIC, ALWAYS }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -47,6 +48,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _lastLocation = MutableStateFlow<Location?>(null)
     val lastLocation: StateFlow<Location?> = _lastLocation.asStateFlow()
 
+    // --- Beacon ---
     private val _beaconFormat = MutableStateFlow(BeaconFormat.PLAIN)
     val beaconFormat: StateFlow<BeaconFormat> = _beaconFormat.asStateFlow()
 
@@ -62,8 +64,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _lastBeaconHeardBy = MutableStateFlow<List<String>>(emptyList())
     val lastBeaconHeardBy: StateFlow<List<String>> = _lastBeaconHeardBy.asStateFlow()
 
-    private var autoBeaconJob: Job? = null
+    // --- Mensagens ---
+    private val _retryWaitSec = MutableStateFlow(30)
+    val retryWaitSec: StateFlow<Int> = _retryWaitSec.asStateFlow()
 
+    private val _retryCopies = MutableStateFlow(6)
+    val retryCopies: StateFlow<Int> = _retryCopies.asStateFlow()
+
+    private val _longMessages = MutableStateFlow(LongMessageMode.AUTOMATIC)
+    val longMessages: StateFlow<LongMessageMode> = _longMessages.asStateFlow()
+
+    private var autoBeaconJob: Job? = null
+    private var lastPositionRequestBeaconAt = 0L
+
+    // --- Transporte ---
     private val _internetEnabled = MutableStateFlow(false)
     val internetEnabled: StateFlow<Boolean> = _internetEnabled.asStateFlow()
 
@@ -110,6 +124,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _beaconAuto.value = value
         restartAutoBeacon()
     }
+
+    fun setRetryWaitSec(value: Int) { _retryWaitSec.value = value }
+    fun setRetryCopies(value: Int) { _retryCopies.value = value }
+    fun setLongMessages(value: LongMessageMode) { _longMessages.value = value }
 
     private fun restartAutoBeacon() {
         autoBeaconJob?.cancel()
@@ -178,7 +196,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val myBase = _callsign.value.substringBefore('-').uppercase()
                 val srcBase = pkt.callsign.substringBefore('-').uppercase()
 
-                // Se o pacote é meu (repetido por digipeaters), regista "quem me ouviu"
                 if (srcBase == myBase) {
                     _lastBeaconHeardBy.value = pkt.path
                     log("WHO HEARD ME: ${pkt.path.joinToString(",")}")
@@ -213,6 +230,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 log("MSG: ${pkt.sender} -> ${pkt.recipient}: ${pkt.text}")
 
+                // Position request: ?APRSP
+                val myBase = _callsign.value.substringBefore('-').uppercase()
+                val destBase = pkt.recipient.substringBefore('-').uppercase()
+                if (destBase == myBase && pkt.text.trim().equals("?APRSP", ignoreCase = true)) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastPositionRequestBeaconAt > 60_000L) {
+                        lastPositionRequestBeaconAt = now
+                        log("Position request de ${pkt.sender} -> beacon")
+                        sendBeacon()
+                    }
+                }
+
                 pkt.msgId?.let { id -> sendAck(recipient = pkt.sender, msgId = id) }
             }
 
@@ -243,8 +272,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sendMessage(dest: String, text: String): Boolean {
         val padded = dest.uppercase().padEnd(9, ' ').take(9)
-        val msgId = (10..99).random().toString()
-        val payload = ":$padded:$text{$msgId}"
+        val mode = _longMessages.value
+        val shouldSplit = when (mode) {
+            LongMessageMode.OFF -> false
+            LongMessageMode.AUTOMATIC -> text.length > 67
+            LongMessageMode.ALWAYS -> text.length > 67
+        }
+
+        if (!shouldSplit) {
+            val msgId = (10..99).random().toString()
+            val payload = ":$padded:$text{$msgId}"
+            return sendMessageFrame(dest, text, msgId, payload)
+        }
+
+        // Divide em partes de 67 chars com IDs sequenciais {01, {02...
+        val parts = text.chunked(67)
+        var anySent = false
+        parts.forEachIndexed { idx, part ->
+            val partId = "%02d".format(idx + 1)
+            val payload = ":$padded:$part{$partId}"
+            if (sendMessageFrame(dest, part, partId, payload)) anySent = true
+        }
+        return anySent
+    }
+
+    private fun sendMessageFrame(dest: String, text: String, msgId: String, payload: String): Boolean {
         val frame = KissAx25Encoder.buildKissPacket(
             source = _callsign.value, path = pathList(), aprsPayload = payload
         )
@@ -349,11 +401,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startAckTimeout(msgId: String) {
         viewModelScope.launch {
-            delay(30_000L)
+            delay(_retryWaitSec.value * 1000L)
             val list = messages.value
             val msg = list.firstOrNull { it.msgId == msgId && it.isOutgoing }
-            if (msg != null && msg.deliveryState == DeliveryState.SENT) {
-                log("Sem ACK para $msgId — reenviando")
+            if (msg != null && msg.deliveryState == DeliveryState.SENT &&
+                msg.retries < _retryCopies.value
+            ) {
+                log("Sem ACK para $msgId — reenviando (${msg.retries + 1}/${_retryCopies.value})")
                 val padded = msg.recipient.uppercase().padEnd(9, ' ').take(9)
                 val payload = ":$padded:${msg.text}{$msgId}"
                 val frame = KissAx25Encoder.buildKissPacket(
