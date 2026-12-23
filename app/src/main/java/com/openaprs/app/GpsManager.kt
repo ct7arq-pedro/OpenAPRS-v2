@@ -1,9 +1,15 @@
 package com.openaprs.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.location.Location
-import com.google.android.gms.location.*
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Bundle
+import android.os.Looper
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -11,21 +17,61 @@ import kotlin.math.abs
 
 @SuppressLint("MissingPermission")
 class GpsManager(private val context: Context) {
-    private val client: FusedLocationProviderClient =
-        LocationServices.getFusedLocationProviderClient(context)
 
-    private val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L)
-        .setMinUpdateIntervalMillis(2_000L)
-        .build()
+    private val locationManager =
+        context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
 
     val locationFlow: Flow<Location> = callbackFlow {
-        val callback = object : LocationCallback() {
-            override fun onLocationResult(result: LocationResult) {
-                result.lastLocation?.let { trySend(it) }
+        val fine = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!fine && !coarse) {
+            close()
+            return@callbackFlow
+        }
+
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                trySend(location)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        ).filter { runCatching { locationManager.isProviderEnabled(it) }.getOrDefault(false) }
+
+        for (provider in providers) {
+            runCatching {
+                locationManager.getLastKnownLocation(provider)?.let { trySend(it) }
             }
         }
-        client.requestLocationUpdates(request, callback, context.mainLooper)
-        awaitClose { client.removeLocationUpdates(callback) }
+
+        for (provider in providers) {
+            runCatching {
+                locationManager.requestLocationUpdates(
+                    provider,
+                    2_000L,
+                    0f,
+                    listener,
+                    Looper.getMainLooper()
+                )
+            }
+        }
+
+        awaitClose {
+            runCatching { locationManager.removeUpdates(listener) }
+        }
     }
 
     companion object {
