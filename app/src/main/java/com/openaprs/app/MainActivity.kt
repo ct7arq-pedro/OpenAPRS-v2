@@ -15,58 +15,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Bluetooth
-import androidx.compose.material.icons.filled.BluetoothConnected
-import androidx.compose.material.icons.filled.Map
-import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -78,12 +37,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.openaprs.app.data.DeliveryState
 import com.openaprs.app.data.MessageEntity
+import com.openaprs.app.data.StationEntity
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            OpenAprsTheme {
                 OpenAprsApp()
             }
         }
@@ -110,6 +70,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showBleDialog by remember { mutableStateOf(false) }
+    var showLogDialog by remember { mutableStateOf(false) }
     val scannedDevices = remember { mutableStateListOf<BluetoothDevice>() }
 
     val bleManager = remember {
@@ -122,13 +83,12 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
         )
     }
 
-    // Liga o sender do rádio ao ViewModel
     DisposableEffect(Unit) {
         viewModel.setRadioSender { bleManager.sendKissData(it) }
         onDispose { viewModel.setRadioSender { false } }
     }
 
-    // --- GPS contínuo com correção de permissão ---
+    // --- GPS com permissão ---
     val gpsManager = remember { GpsManager(context) }
     var gpsPermissionGranted by remember { mutableStateOf(false) }
 
@@ -140,19 +100,14 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
 
     val gpsPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { perms ->
-        gpsPermissionGranted = perms.values.any { it }
-    }
+    ) { perms -> gpsPermissionGranted = perms.values.any { it } }
 
     LaunchedEffect(Unit) {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
         val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
         if (fine != PackageManager.PERMISSION_GRANTED && coarse != PackageManager.PERMISSION_GRANTED) {
             gpsPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                )
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
             )
         } else {
             gpsPermissionGranted = true
@@ -165,7 +120,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
         else AprsBleService.stop(context)
     }
 
-    // --- Permissões Bluetooth / Notificações ---
+    // --- Permissões Bluetooth ---
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
@@ -173,85 +128,70 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
         else viewModel.setConnectionStatus("Permissões negadas", false)
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("OpenAPRS", fontWeight = FontWeight.Bold)
-                        Text(status, style = MaterialTheme.typography.labelSmall)
-                    }
-                },
-                actions = {
-                    IconButton(
-                        enabled = (connected || internetEnabled) && lastLocation != null,
-                        onClick = { viewModel.sendBeacon() }
-                    ) {
-                        Icon(Icons.Default.MyLocation, contentDescription = "Beacon")
-                    }
-
-                    IconButton(onClick = {
-                        if (connected) {
-                            bleManager.disconnect()
-                            viewModel.setConnectionStatus("Desligado", false)
-                        } else {
-                            val req = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                arrayOf(
-                                    Manifest.permission.BLUETOOTH_SCAN,
-                                    Manifest.permission.BLUETOOTH_CONNECT,
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.POST_NOTIFICATIONS
-                                )
-                            } else {
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.POST_NOTIFICATIONS
-                                )
-                            }
-                            permissionLauncher.launch(req)
-                        }
-                    }) {
-                        Icon(
-                            imageVector = if (connected) Icons.Default.BluetoothConnected
-                            else Icons.Default.Bluetooth,
-                            tint = if (connected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurface,
-                            contentDescription = "Bluetooth"
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Barra de estado global
+        StatusHeader(
+            radioStatus = if (connected) "Ligado" else status,
+            radioConnected = connected,
+            internetEnabled = internetEnabled,
+            gpsOk = lastLocation != null,
+            onToggleRadio = {
+                if (connected) {
+                    bleManager.disconnect()
+                    viewModel.setConnectionStatus("Desligado", false)
+                } else {
+                    val req = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        arrayOf(
+                            Manifest.permission.BLUETOOTH_SCAN,
+                            Manifest.permission.BLUETOOTH_CONNECT,
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        )
+                    } else {
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.POST_NOTIFICATIONS
                         )
                     }
+                    permissionLauncher.launch(req)
                 }
+            },
+            onToggleInternet = {
+                if (internetEnabled) viewModel.disableInternet()
+                else viewModel.enableInternet()
+            }
+        )
+
+        // Barra de ações rápida (Beacon + Log)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = callsign,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = AccentCyan,
+                modifier = Modifier.weight(1f)
             )
-        },
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Map, contentDescription = null) },
-                    label = { Text("Mapa") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.AutoMirrored.Filled.Message, contentDescription = null) },
-                    label = { Text("Mensagens") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Terminal, contentDescription = null) },
-                    label = { Text("Pacotes") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("Config") }
-                )
+            TextButton(onClick = { showLogDialog = true }) {
+                Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Log")
+            }
+            FilledIconButton(
+                enabled = (connected || internetEnabled) && lastLocation != null,
+                onClick = { viewModel.sendBeacon() },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(Icons.Default.MyLocation, contentDescription = "Enviar Beacon")
             }
         }
-    ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
+
+        // Conteúdo da aba selecionada
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (selectedTab) {
                 0 -> AprsMapScreen(stations = stations)
                 1 -> MessagesTab(
@@ -259,7 +199,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                     isConnected = connected || internetEnabled,
                     onSendMessage = { dest, txt -> viewModel.sendMessage(dest, txt) }
                 )
-                2 -> RawLogsTab(logs = rawLogs, onClear = viewModel::clearLogs)
+                2 -> StationsTab(stations = stations)
                 3 -> SettingsTab(
                     callsign = callsign,
                     onCallsignChange = viewModel::setCallsign,
@@ -268,11 +208,38 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                     internetEnabled = internetEnabled,
                     internetStatus = internetStatus,
                     onToggleInternet = { enabled ->
-                        if (enabled) viewModel.enableInternet()
-                        else viewModel.disableInternet()
+                        if (enabled) viewModel.enableInternet() else viewModel.disableInternet()
                     }
                 )
             }
+        }
+
+        // Bottom navigation (4 abas)
+        NavigationBar(containerColor = SurfaceDark) {
+            NavigationBarItem(
+                selected = selectedTab == 0,
+                onClick = { selectedTab = 0 },
+                icon = { Icon(Icons.Default.Map, contentDescription = null) },
+                label = { Text("Mapa") }
+            )
+            NavigationBarItem(
+                selected = selectedTab == 1,
+                onClick = { selectedTab = 1 },
+                icon = { Icon(Icons.AutoMirrored.Filled.Message, contentDescription = null) },
+                label = { Text("Mensagens") }
+            )
+            NavigationBarItem(
+                selected = selectedTab == 2,
+                onClick = { selectedTab = 2 },
+                icon = { Icon(Icons.Default.CellTower, contentDescription = null) },
+                label = { Text("Estações") }
+            )
+            NavigationBarItem(
+                selected = selectedTab == 3,
+                onClick = { selectedTab = 3 },
+                icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                label = { Text("Config") }
+            )
         }
     }
 
@@ -286,6 +253,41 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
             },
             onDismiss = { showBleDialog = false }
         )
+    }
+
+    if (showLogDialog) {
+        RawLogsDialog(logs = rawLogs, onClear = viewModel::clearLogs, onDismiss = { showLogDialog = false })
+    }
+}
+
+@Composable
+fun StationsTab(stations: List<StationEntity>) {
+    if (stations.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Sem estações ouvidas ainda.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+        items(stations) { st ->
+            ListItem(
+                headlineContent = { Text(st.callsign, fontWeight = FontWeight.Bold) },
+                supportingContent = {
+                    Column {
+                        Text(st.comment, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "%.4f, %.4f %s".format(
+                                st.latitude, st.longitude,
+                                if (st.viaInternet) "(Internet)" else "(Rádio)"
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            )
+            HorizontalDivider()
+        }
     }
 }
 
@@ -338,7 +340,7 @@ fun MessagesTab(
         OutlinedTextField(
             value = recipient,
             onValueChange = { recipient = it },
-            label = { Text("Indicativo Destino (ex: CT1XYZ-7)") },
+            label = { Text("Destino (ex: CT1XYZ-7)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -347,7 +349,7 @@ fun MessagesTab(
             OutlinedTextField(
                 value = messageText,
                 onValueChange = { if (it.length <= 67) messageText = it },
-                label = { Text("Mensagem APRS (max. 67 car.)") },
+                label = { Text("Mensagem (max. 67)") },
                 modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -365,31 +367,6 @@ fun MessagesTab(
 }
 
 @Composable
-fun RawLogsTab(logs: List<String>, onClear: () -> Unit) {
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Monitor KISS / AX.25", style = MaterialTheme.typography.titleMedium)
-            TextButton(onClick = onClear) { Text("Limpar") }
-        }
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(logs) { log ->
-                Text(
-                    text = log,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 3.dp)
-                )
-                HorizontalDivider()
-            }
-        }
-    }
-}
-
-@Composable
 fun SettingsTab(
     callsign: String,
     onCallsignChange: (String) -> Unit,
@@ -400,46 +377,75 @@ fun SettingsTab(
     onToggleInternet: (Boolean) -> Unit
 ) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Configuracao da Estacao", style = MaterialTheme.typography.titleLarge)
+        Text("Configuração", style = MaterialTheme.typography.titleLarge, color = AccentCyan)
+
         OutlinedTextField(
             value = callsign,
             onValueChange = onCallsignChange,
-            label = { Text("O teu Indicativo + SSID (ex: CT1ABC-7)") },
+            label = { Text("Indicativo + SSID (ex: CT1ABC-7)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
             value = path,
             onValueChange = onPathChange,
-            label = { Text("Caminho Digipeater (Path)") },
+            label = { Text("Path (ex: WIDE1-1,WIDE2-1)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-        Text("APRS-IS (Internet)", style = MaterialTheme.typography.titleMedium)
+        Text("Internet (APRS-IS)", style = MaterialTheme.typography.titleMedium)
         Text(
-            text = "Rádio tem sempre prioridade. Ativa isto só se quiseres enviar/receber via internet quando o rádio não está disponível.",
-            style = MaterialTheme.typography.bodySmall
+            "O rádio tem sempre prioridade. Liga a internet apenas manualmente.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(
-                checked = internetEnabled,
-                onCheckedChange = onToggleInternet
-            )
-            Spacer(modifier = Modifier.width(8.dp))
+            Switch(checked = internetEnabled, onCheckedChange = onToggleInternet)
+            Spacer(Modifier.width(8.dp))
             Text(internetStatus, style = MaterialTheme.typography.bodySmall)
         }
 
         Text(
-            text = "Dica: no UV-5R Mini, ativa MENU > BLUETOOTH > BT SERIAL antes de ligar.",
-            style = MaterialTheme.typography.bodySmall
+            "No UV-5R Mini: ativa MENU > BLUETOOTH > BT SERIAL antes de ligar.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+@Composable
+fun RawLogsDialog(logs: List<String>, onClear: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Monitor KISS / AX.25") },
+        text = {
+            LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
+                items(logs) { log ->
+                    Text(
+                        text = log,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Fechar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onClear) { Text("Limpar") }
+        }
+    )
 }
 
 @SuppressLint("MissingPermission")
@@ -469,7 +475,7 @@ fun BleScannerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Selecionar Radio BLE") },
+        title = { Text("Selecionar Rádio BLE") },
         text = {
             if (devices.isEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
