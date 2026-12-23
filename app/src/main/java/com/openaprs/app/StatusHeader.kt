@@ -1,6 +1,7 @@
 package com.openaprs.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -75,7 +76,7 @@ fun StatusHeader(
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Bold,
                 color = if (internetEnabled) AccentCyan else Color.Gray,
-                modifier = Modifier.clickableNoIndication { onToggleInternet() }
+                modifier = Modifier.clickable { onToggleInternet() }
             )
             Spacer(Modifier.width(16.dp))
             Box(
@@ -94,10 +95,3 @@ fun StatusHeader(
         }
     }
 }
-
-@Composable
-private fun Modifier.clickableNoIndication(onClick: () -> Unit): Modifier =
-    this.then(
-        Modifier.background(Color.Transparent)
-            .padding(horizontal = 2.dp)
-    )
