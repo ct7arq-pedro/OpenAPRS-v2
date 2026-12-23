@@ -67,6 +67,10 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     val rawLogs by viewModel.rawLogs.collectAsStateWithLifecycle()
     val lastLocation by viewModel.lastLocation.collectAsStateWithLifecycle()
 
+    val useManualPosition by viewModel.useManualPosition.collectAsStateWithLifecycle()
+    val manualLat by viewModel.manualLat.collectAsStateWithLifecycle()
+    val manualLon by viewModel.manualLon.collectAsStateWithLifecycle()
+
     val beaconFormat by viewModel.beaconFormat.collectAsStateWithLifecycle()
     val beaconComment by viewModel.beaconComment.collectAsStateWithLifecycle()
     val beaconIcon by viewModel.beaconIcon.collectAsStateWithLifecycle()
@@ -84,6 +88,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     var showBleDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
     var showWhoHeardDialog by remember { mutableStateOf(false) }
+    var showManualPosDialog by remember { mutableStateOf(false) }
     val scannedDevices = remember { mutableStateListOf<BluetoothDevice>() }
 
     val bleManager = remember {
@@ -143,7 +148,7 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
             radioStatus = if (connected) "Ligado" else status,
             radioConnected = connected,
             internetEnabled = internetEnabled,
-            gpsOk = lastLocation != null,
+            gpsOk = lastLocation != null || useManualPosition,
             onToggleRadio = {
                 if (connected) {
                     bleManager.disconnect()
@@ -178,19 +183,24 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = callsign,
+                text = callsign + if (useManualPosition) " (manual)" else "",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = AccentCyan,
                 modifier = Modifier.weight(1f)
             )
+            TextButton(onClick = { showManualPosDialog = true }) {
+                Icon(Icons.Default.Place, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Posição")
+            }
             TextButton(onClick = { showLogDialog = true }) {
                 Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Log")
             }
             FilledIconButton(
-                enabled = (connected || internetEnabled) && lastLocation != null,
+                enabled = (connected || internetEnabled) && (lastLocation != null || useManualPosition),
                 onClick = { viewModel.sendBeacon() },
                 modifier = Modifier.size(36.dp)
             ) {
@@ -307,6 +317,79 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
             }
         )
     }
+
+    if (showManualPosDialog) {
+        ManualPositionDialog(
+            useManual = useManualPosition,
+            currentLat = if (useManualPosition) manualLat else (lastLocation?.latitude ?: 0.0),
+            currentLon = if (useManualPosition) manualLon else (lastLocation?.longitude ?: 0.0),
+            onSetManual = { lat, lon ->
+                viewModel.setManualPosition(lat, lon)
+                showManualPosDialog = false
+            },
+            onUseGps = {
+                viewModel.setUseManualPosition(false)
+                showManualPosDialog = false
+            },
+            onDismiss = { showManualPosDialog = false }
+        )
+    }
+}
+
+@Composable
+fun ManualPositionDialog(
+    useManual: Boolean,
+    currentLat: Double,
+    currentLon: Double,
+    onSetManual: (Double, Double) -> Unit,
+    onUseGps: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var latText by remember { mutableStateOf("%.5f".format(currentLat)) }
+    var lonText by remember { mutableStateOf("%.5f".format(currentLon)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Posição do Beacon") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (useManual) "Modo manual ativo." else "A usar GPS do telemóvel.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = latText,
+                    onValueChange = { latText = it },
+                    label = { Text("Latitude (ex: 41.53330)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = lonText,
+                    onValueChange = { lonText = it },
+                    label = { Text("Longitude (ex: -8.78500)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(onClick = onUseGps) {
+                    Text("Voltar a usar GPS do telemóvel")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val lat = latText.replace(',', '.').toDoubleOrNull()
+                val lon = lonText.replace(',', '.').toDoubleOrNull()
+                if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
+                    onSetManual(lat, lon)
+                }
+            }) { Text("Usar esta posição") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
 }
 
 private fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -357,9 +440,7 @@ fun StationsTab(
             stations.sortedBy { st ->
                 distanceKm(myLocation.latitude, myLocation.longitude, st.latitude, st.longitude)
             }
-        } else {
-            stations
-        }
+        } else stations
 
         LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
             items(sorted) { st ->
