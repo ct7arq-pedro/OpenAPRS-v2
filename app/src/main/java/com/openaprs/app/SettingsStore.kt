@@ -52,4 +52,16 @@ class SettingsStore(context: Context) {
             LongMessageMode.valueOf(prefs.getString("longMessages", LongMessageMode.AUTOMATIC.name)!!)
         }.getOrDefault(LongMessageMode.AUTOMATIC)
         set(v) = prefs.edit().putString("longMessages", v.name).apply()
+
+    var useManualPosition: Boolean
+        get() = prefs.getBoolean("useManualPosition", false)
+        set(v) = prefs.edit().putBoolean("useManualPosition", v).apply()
+
+    var manualLat: Double
+        get() = java.lang.Double.longBitsToDouble(prefs.getLong("manualLat", 0L))
+        set(v) = prefs.edit().putLong("manualLat", java.lang.Double.doubleToLongBits(v)).apply()
+
+    var manualLon: Double
+        get() = java.lang.Double.longBitsToDouble(prefs.getLong("manualLon", 0L))
+        set(v) = prefs.edit().putLong("manualLon", java.lang.Double.doubleToLongBits(v)).apply()
 }
