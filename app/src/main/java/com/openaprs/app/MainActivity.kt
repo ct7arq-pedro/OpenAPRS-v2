@@ -73,6 +73,10 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     val beaconAuto by viewModel.beaconAuto.collectAsStateWithLifecycle()
     val lastBeaconHeardBy by viewModel.lastBeaconHeardBy.collectAsStateWithLifecycle()
 
+    val retryWaitSec by viewModel.retryWaitSec.collectAsStateWithLifecycle()
+    val retryCopies by viewModel.retryCopies.collectAsStateWithLifecycle()
+    val longMessages by viewModel.longMessages.collectAsStateWithLifecycle()
+
     val internetEnabled by viewModel.internetEnabled.collectAsStateWithLifecycle()
     val internetStatus by viewModel.internetStatus.collectAsStateWithLifecycle()
 
@@ -97,7 +101,6 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
         onDispose { viewModel.setRadioSender { false } }
     }
 
-    // --- GPS com permissão ---
     val gpsManager = remember { GpsManager(context) }
     var gpsPermissionGranted by remember { mutableStateOf(false) }
 
@@ -227,7 +230,13 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
                     beaconIcon = beaconIcon,
                     onBeaconIconChange = viewModel::setBeaconIcon,
                     beaconAuto = beaconAuto,
-                    onBeaconAutoChange = viewModel::setBeaconAuto
+                    onBeaconAutoChange = viewModel::setBeaconAuto,
+                    retryWaitSec = retryWaitSec,
+                    onRetryWaitSecChange = viewModel::setRetryWaitSec,
+                    retryCopies = retryCopies,
+                    onRetryCopiesChange = viewModel::setRetryCopies,
+                    longMessages = longMessages,
+                    onLongMessagesChange = viewModel::setLongMessages
                 )
             }
         }
@@ -441,8 +450,8 @@ fun MessagesTab(
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = messageText,
-                onValueChange = { if (it.length <= 67) messageText = it },
-                label = { Text("Mensagem (max. 67)") },
+                onValueChange = { messageText = it },
+                label = { Text("Mensagem") },
                 modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -477,7 +486,13 @@ fun SettingsTab(
     beaconIcon: String,
     onBeaconIconChange: (String) -> Unit,
     beaconAuto: BeaconAuto,
-    onBeaconAutoChange: (BeaconAuto) -> Unit
+    onBeaconAutoChange: (BeaconAuto) -> Unit,
+    retryWaitSec: Int,
+    onRetryWaitSecChange: (Int) -> Unit,
+    retryCopies: Int,
+    onRetryCopiesChange: (Int) -> Unit,
+    longMessages: LongMessageMode,
+    onLongMessagesChange: (LongMessageMode) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -556,6 +571,47 @@ fun SettingsTab(
                 FilterChip(
                     selected = beaconAuto == auto,
                     onClick = { onBeaconAutoChange(auto) },
+                    label = { Text(label) }
+                )
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+        Text("Mensagens", style = MaterialTheme.typography.titleMedium, color = AccentCyan)
+
+        Text("Espera entre tentativas", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(10, 30, 60).forEach { sec ->
+                FilterChip(
+                    selected = retryWaitSec == sec,
+                    onClick = { onRetryWaitSecChange(sec) },
+                    label = { Text("${sec}s") }
+                )
+            }
+        }
+
+        Text("Número de cópias", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(3, 6, 10).forEach { n ->
+                FilterChip(
+                    selected = retryCopies == n,
+                    onClick = { onRetryCopiesChange(n) },
+                    label = { Text("$n") }
+                )
+            }
+        }
+
+        Text("Mensagens longas (>67 car.)", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                LongMessageMode.OFF to "Off",
+                LongMessageMode.AUTOMATIC to "Automático",
+                LongMessageMode.ALWAYS to "Sempre"
+            ).forEach { (mode, label) ->
+                FilterChip(
+                    selected = longMessages == mode,
+                    onClick = { onLongMessagesChange(mode) },
                     label = { Text(label) }
                 )
             }
