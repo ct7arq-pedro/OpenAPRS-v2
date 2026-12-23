@@ -17,6 +17,8 @@ enum class LongMessageMode { OFF, AUTOMATIC, ALWAYS }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
+    private val settings = SettingsStore(app)
+
     private val db = AppDatabase.getInstance(app)
     private val stationDao = db.stationDao()
     private val messageDao = db.messageDao()
@@ -36,48 +38,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
-    private val _callsign = MutableStateFlow("CT1ABC-7")
+    private val _callsign = MutableStateFlow(settings.callsign)
     val callsign: StateFlow<String> = _callsign.asStateFlow()
 
-    private val _digiPath = MutableStateFlow("WIDE1-1,WIDE2-1")
+    private val _digiPath = MutableStateFlow(settings.digiPath)
     val digiPath: StateFlow<String> = _digiPath.asStateFlow()
 
-    private val _manualPasscode = MutableStateFlow("")
+    private val _manualPasscode = MutableStateFlow(settings.manualPasscode)
     val manualPasscode: StateFlow<String> = _manualPasscode.asStateFlow()
 
     private val _lastLocation = MutableStateFlow<Location?>(null)
     val lastLocation: StateFlow<Location?> = _lastLocation.asStateFlow()
 
-    // --- Beacon ---
-    private val _beaconFormat = MutableStateFlow(BeaconFormat.PLAIN)
+    private val _beaconFormat = MutableStateFlow(settings.beaconFormat)
     val beaconFormat: StateFlow<BeaconFormat> = _beaconFormat.asStateFlow()
 
-    private val _beaconComment = MutableStateFlow("")
+    private val _beaconComment = MutableStateFlow(settings.beaconComment)
     val beaconComment: StateFlow<String> = _beaconComment.asStateFlow()
 
-    private val _beaconIcon = MutableStateFlow("/>")
+    private val _beaconIcon = MutableStateFlow(settings.beaconIcon)
     val beaconIcon: StateFlow<String> = _beaconIcon.asStateFlow()
 
-    private val _beaconAuto = MutableStateFlow(BeaconAuto.OFF)
+    private val _beaconAuto = MutableStateFlow(settings.beaconAuto)
     val beaconAuto: StateFlow<BeaconAuto> = _beaconAuto.asStateFlow()
 
     private val _lastBeaconHeardBy = MutableStateFlow<List<String>>(emptyList())
     val lastBeaconHeardBy: StateFlow<List<String>> = _lastBeaconHeardBy.asStateFlow()
 
-    // --- Mensagens ---
-    private val _retryWaitSec = MutableStateFlow(30)
+    private val _retryWaitSec = MutableStateFlow(settings.retryWaitSec)
     val retryWaitSec: StateFlow<Int> = _retryWaitSec.asStateFlow()
 
-    private val _retryCopies = MutableStateFlow(6)
+    private val _retryCopies = MutableStateFlow(settings.retryCopies)
     val retryCopies: StateFlow<Int> = _retryCopies.asStateFlow()
 
-    private val _longMessages = MutableStateFlow(LongMessageMode.AUTOMATIC)
+    private val _longMessages = MutableStateFlow(settings.longMessages)
     val longMessages: StateFlow<LongMessageMode> = _longMessages.asStateFlow()
 
     private var autoBeaconJob: Job? = null
     private var lastPositionRequestBeaconAt = 0L
 
-    // --- Transporte ---
     private val _internetEnabled = MutableStateFlow(false)
     val internetEnabled: StateFlow<Boolean> = _internetEnabled.asStateFlow()
 
@@ -101,6 +100,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             stationDao.purgeOlderThan(System.currentTimeMillis() - 24 * 3600 * 1000L)
         }
+        // Se o beacon auto estava ligado nas settings, reinicia o ciclo
+        if (_beaconAuto.value != BeaconAuto.OFF) restartAutoBeacon()
     }
 
     fun setRadioSender(sender: (ByteArray) -> Boolean) { radioSend = sender }
@@ -110,24 +111,59 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _isConnected.value = connected
     }
 
-    fun setCallsign(value: String) { _callsign.value = value.uppercase() }
-    fun setDigiPath(value: String) { _digiPath.value = value.uppercase() }
-    fun setManualPasscode(value: String) { _manualPasscode.value = value.trim() }
+    fun setCallsign(value: String) {
+        _callsign.value = value.uppercase()
+        settings.callsign = _callsign.value
+    }
+
+    fun setDigiPath(value: String) {
+        _digiPath.value = value.uppercase()
+        settings.digiPath = _digiPath.value
+    }
+
+    fun setManualPasscode(value: String) {
+        _manualPasscode.value = value.trim()
+        settings.manualPasscode = _manualPasscode.value
+    }
+
     fun setLastLocation(loc: Location) { _lastLocation.value = loc }
     fun clearLogs() { _rawLogs.value = emptyList() }
 
-    fun setBeaconFormat(value: BeaconFormat) { _beaconFormat.value = value }
-    fun setBeaconComment(value: String) { _beaconComment.value = value }
-    fun setBeaconIcon(value: String) { _beaconIcon.value = value }
+    fun setBeaconFormat(value: BeaconFormat) {
+        _beaconFormat.value = value
+        settings.beaconFormat = value
+    }
+
+    fun setBeaconComment(value: String) {
+        _beaconComment.value = value
+        settings.beaconComment = value
+    }
+
+    fun setBeaconIcon(value: String) {
+        _beaconIcon.value = value
+        settings.beaconIcon = value
+    }
 
     fun setBeaconAuto(value: BeaconAuto) {
         _beaconAuto.value = value
+        settings.beaconAuto = value
         restartAutoBeacon()
     }
 
-    fun setRetryWaitSec(value: Int) { _retryWaitSec.value = value }
-    fun setRetryCopies(value: Int) { _retryCopies.value = value }
-    fun setLongMessages(value: LongMessageMode) { _longMessages.value = value }
+    fun setRetryWaitSec(value: Int) {
+        _retryWaitSec.value = value
+        settings.retryWaitSec = value
+    }
+
+    fun setRetryCopies(value: Int) {
+        _retryCopies.value = value
+        settings.retryCopies = value
+    }
+
+    fun setLongMessages(value: LongMessageMode) {
+        _longMessages.value = value
+        settings.longMessages = value
+    }
 
     private fun restartAutoBeacon() {
         autoBeaconJob?.cancel()
@@ -230,7 +266,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 log("MSG: ${pkt.sender} -> ${pkt.recipient}: ${pkt.text}")
 
-                // Position request: ?APRSP
                 val myBase = _callsign.value.substringBefore('-').uppercase()
                 val destBase = pkt.recipient.substringBefore('-').uppercase()
                 if (destBase == myBase && pkt.text.trim().equals("?APRSP", ignoreCase = true)) {
@@ -285,7 +320,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return sendMessageFrame(dest, text, msgId, payload)
         }
 
-        // Divide em partes de 67 chars com IDs sequenciais {01, {02...
         val parts = text.chunked(67)
         var anySent = false
         parts.forEachIndexed { idx, part ->
