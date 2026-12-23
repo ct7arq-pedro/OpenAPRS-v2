@@ -35,6 +35,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _digiPath = MutableStateFlow("WIDE1-1,WIDE2-1")
     val digiPath: StateFlow<String> = _digiPath.asStateFlow()
 
+    private val _manualPasscode = MutableStateFlow("")
+    val manualPasscode: StateFlow<String> = _manualPasscode.asStateFlow()
+
     private val _lastLocation = MutableStateFlow<Location?>(null)
     val lastLocation: StateFlow<Location?> = _lastLocation.asStateFlow()
 
@@ -73,6 +76,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setCallsign(value: String) { _callsign.value = value.uppercase() }
     fun setDigiPath(value: String) { _digiPath.value = value.uppercase() }
+    fun setManualPasscode(value: String) { _manualPasscode.value = value.trim() }
     fun setLastLocation(loc: Location) { _lastLocation.value = loc }
     fun clearLogs() { _rawLogs.value = emptyList() }
 
@@ -84,8 +88,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun enableInternet() {
         if (_internetEnabled.value) return
-        val call = _callsign.value.substringBefore('-')
-        val pass = AprsIsPasscode.compute(call)
+        val pass = _manualPasscode.value.ifBlank {
+            AprsIsPasscode.compute(_callsign.value.substringBefore('-')) ?: ""
+        }.ifBlank { null }
         if (pass == null) {
             _internetStatus.value = "Indicativo inválido para APRS-IS"
             return
