@@ -64,4 +64,8 @@ class SettingsStore(context: Context) {
     var manualLon: Double
         get() = java.lang.Double.longBitsToDouble(prefs.getLong("manualLon", 0L))
         set(v) = prefs.edit().putLong("manualLon", java.lang.Double.doubleToLongBits(v)).apply()
+
+    var keepScreenOn: Boolean
+        get() = prefs.getBoolean("keepScreenOn", false)
+        set(v) = prefs.edit().putBoolean("keepScreenOn", v).apply()
 }
