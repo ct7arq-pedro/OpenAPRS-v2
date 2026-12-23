@@ -127,20 +127,28 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
 
     LaunchedEffect(gpsPermissionGranted) {
         if (gpsPermissionGranted) {
-            gpsManager.locationFlow.collect { viewModel.setLastLocation(it) }
+            gpsManager.locationFlow.collect { loc ->
+                viewModel.setLastLocation(loc)
+            }
         }
     }
 
     val gpsPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { perms -> gpsPermissionGranted = perms.values.any { it } }
+    ) { perms ->
+        gpsPermissionGranted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+    }
 
     LaunchedEffect(Unit) {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
         val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
         if (fine != PackageManager.PERMISSION_GRANTED && coarse != PackageManager.PERMISSION_GRANTED) {
             gpsPermissionLauncher.launch(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
             )
         } else {
             gpsPermissionGranted = true
@@ -322,7 +330,11 @@ fun OpenAprsApp(viewModel: MainViewModel = viewModel()) {
     }
 
     if (showLogDialog) {
-        RawLogsDialog(logs = rawLogs, onClear = viewModel::clearLogs, onDismiss = { showLogDialog = false })
+        RawLogsDialog(
+            logs = rawLogs,
+            onClear = viewModel::clearLogs,
+            onDismiss = { showLogDialog = false }
+        )
     }
 
     if (showWhoHeardDialog) {
