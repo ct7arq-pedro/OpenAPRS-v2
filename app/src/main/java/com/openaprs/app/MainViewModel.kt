@@ -47,7 +47,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _lastLocation = MutableStateFlow<Location?>(null)
     val lastLocation: StateFlow<Location?> = _lastLocation.asStateFlow()
 
-    // --- Beacon ---
     private val _beaconFormat = MutableStateFlow(BeaconFormat.PLAIN)
     val beaconFormat: StateFlow<BeaconFormat> = _beaconFormat.asStateFlow()
 
@@ -60,9 +59,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _beaconAuto = MutableStateFlow(BeaconAuto.OFF)
     val beaconAuto: StateFlow<BeaconAuto> = _beaconAuto.asStateFlow()
 
+    private val _lastBeaconHeardBy = MutableStateFlow<List<String>>(emptyList())
+    val lastBeaconHeardBy: StateFlow<List<String>> = _lastBeaconHeardBy.asStateFlow()
+
     private var autoBeaconJob: Job? = null
 
-    // --- Transporte ---
     private val _internetEnabled = MutableStateFlow(false)
     val internetEnabled: StateFlow<Boolean> = _internetEnabled.asStateFlow()
 
@@ -132,8 +133,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _rawLogs.value = (listOf(line) + _rawLogs.value).take(500)
     }
 
-    // --- Internet: só ativa por ação do utilizador ---
-
     fun enableInternet() {
         if (_internetEnabled.value) return
         val pass = _manualPasscode.value.ifBlank {
@@ -170,14 +169,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         log("APRS-IS: desligado pelo utilizador")
     }
 
-    // --- RX ---
-
     fun onPacketReceived(rawKiss: ByteArray, fromInternet: Boolean = false) {
         log((if (fromInternet) "RX-IS: " else "RX: ") +
                 rawKiss.joinToString(" ") { "%02X".format(it) })
 
         when (val pkt = AprsParser.parseKissFrame(rawKiss)) {
             is AprsPacket.Position -> {
+                val myBase = _callsign.value.substringBefore('-').uppercase()
+                val srcBase = pkt.callsign.substringBefore('-').uppercase()
+
+                // Se o pacote é meu (repetido por digipeaters), regista "quem me ouviu"
+                if (srcBase == myBase) {
+                    _lastBeaconHeardBy.value = pkt.path
+                    log("WHO HEARD ME: ${pkt.path.joinToString(",")}")
+                }
+
                 viewModelScope.launch {
                     stationDao.upsert(
                         StationEntity(
@@ -292,14 +298,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Base-91 compressed: !/YYYYXXXX$csT... */
     private fun encodeCompressed(loc: Location, comment: String): String {
         val lat = ((90.0 - loc.latitude) * 380_926.0).toLong().coerceIn(0, 7_529_536)
         val lon = ((loc.longitude + 180.0) * 190_463.0).toLong().coerceIn(0, 7_529_536)
         val latStr = encodeBase91(lat, 4)
         val lonStr = encodeBase91(lon, 4)
         val symbol = _beaconIcon.value.firstOrNull() ?: '>'
-        val cs = ' ' // compressed symbol table
+        val cs = ' '
         return "!/$latStr$lonStr$cs$symbol$comment"
     }
 
@@ -313,18 +318,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return String(chars)
     }
 
-    /** Mic-E (aproximação simplificada; posiciona correctamente, destino = indicativo). */
     private fun encodeMicE(loc: Location, comment: String): String {
-        // Mic-E usa o campo destination para transportar o SSID/latitude bits.
-        // Para simplicidade e compatibilidade com a maioria dos parseadores,
-        // usamos um destino fixo "APZ001" e codificamos a posição nos 9 bytes.
         val lat = loc.latitude
         val lon = loc.longitude
         val latDeg = lat.toInt()
         val lonDeg = lon.toInt()
         val latMin = ((lat - latDeg) * 60.0).toInt()
         val lonMin = ((lon - lonDeg) * 60.0).toInt()
-        val latH = (latDeg / 10)
         val latL = latDeg % 10
         val lonH = (lonDeg / 10)
         val lonL = lonDeg % 10
@@ -340,15 +340,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         bytes[6] = d(lonMin % 10)
         bytes[7] = '>'
         bytes[8] = ' '
-        // Nota: isto é uma codificação didática; para Mic-E 100% conforme usar tabela oficial.
         return "`" + String(bytes) + comment
     }
 
     private fun pathList() = _digiPath.value.split(",")
         .map { it.trim() }
         .filter { it.isNotEmpty() }
-
-    // --- Retry e timeout de ACK ---
 
     private fun startAckTimeout(msgId: String) {
         viewModelScope.launch {
