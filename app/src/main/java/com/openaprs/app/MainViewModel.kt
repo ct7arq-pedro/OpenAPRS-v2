@@ -414,7 +414,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
         val result = router.send(frame)
 
-        // Mostra sempre a nossa própria estação no mapa, mesmo sem transporte
         viewModelScope.launch {
             stationDao.upsert(
                 StationEntity(
