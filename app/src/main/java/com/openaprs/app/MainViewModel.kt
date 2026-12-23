@@ -89,6 +89,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _keepScreenOn = MutableStateFlow(settings.keepScreenOn)
     val keepScreenOn: StateFlow<Boolean> = _keepScreenOn.asStateFlow()
 
+    private val _forceBeaconNoTransport = MutableStateFlow(settings.forceBeaconNoTransport)
+    val forceBeaconNoTransport: StateFlow<Boolean> = _forceBeaconNoTransport.asStateFlow()
+
     private var autoBeaconJob: Job? = null
     private var lastPositionRequestBeaconAt = 0L
 
@@ -196,6 +199,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setKeepScreenOn(value: Boolean) {
         _keepScreenOn.value = value
         settings.keepScreenOn = value
+    }
+
+    fun setForceBeaconNoTransport(value: Boolean) {
+        _forceBeaconNoTransport.value = value
+        settings.forceBeaconNoTransport = value
     }
 
     private fun restartAutoBeacon() {
@@ -395,15 +403,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendBeacon(): Boolean {
-        val pos = resolvePosition() ?: return false
+        val pos = resolvePosition()
+        if (pos == null) {
+            log("ERRO TX BEACON: sem posição (liga GPS ou define posição manual)")
+            return false
+        }
         val payload = buildBeaconPayload(pos.first, pos.second)
         val frame = KissAx25Encoder.buildKissPacket(
             source = _callsign.value, path = pathList(), aprsPayload = payload
         )
         val result = router.send(frame)
-        if (result.sent) log("TX BEACON via ${result.via}: ${_callsign.value}>$payload")
-        else log("ERRO TX BEACON (${result.reason})")
-        return result.sent
+
+        // Mostra sempre a nossa própria estação no mapa, mesmo sem transporte
+        viewModelScope.launch {
+            stationDao.upsert(
+                StationEntity(
+                    callsign = _callsign.value,
+                    latitude = pos.first,
+                    longitude = pos.second,
+                    comment = buildBeaconComment(),
+                    viaInternet = result.via == Transport.INTERNET
+                )
+            )
+        }
+
+        if (result.sent) {
+            log("TX BEACON via ${result.via}: ${_callsign.value}>$payload")
+            return true
+        }
+        if (_forceBeaconNoTransport.value) {
+            log("BEACON FORÇADO (sem transporte): ${_callsign.value}>$payload")
+            return false
+        }
+        log("ERRO TX BEACON (${result.reason}): ${_callsign.value}>$payload")
+        return false
     }
 
     private fun resolvePosition(): Pair<Double, Double>? {
@@ -414,22 +447,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun buildBeaconComment(): String {
+        return buildString {
+            if (_beaconComment.value.isNotBlank()) append(_beaconComment.value)
+        }
+    }
+
     private fun buildBeaconPayload(lat: Double, lon: Double): String {
         val comment = buildString {
-            append(_beaconIcon.value)
-            if (_beaconComment.value.isNotBlank()) {
-                if (isNotEmpty()) append(" ")
-                append(_beaconComment.value)
-            }
+            if (_beaconComment.value.isNotBlank()) append(_beaconComment.value)
         }
+        val symbol = _beaconIcon.value.firstOrNull() ?: '>'
         return when (_beaconFormat.value) {
-            BeaconFormat.PLAIN -> formatPlain(lat, lon, comment)
-            BeaconFormat.COMPRESSED -> encodeCompressed(lat, lon, comment)
+            BeaconFormat.PLAIN -> formatPlain(lat, lon, symbol, comment)
+            BeaconFormat.COMPRESSED -> encodeCompressed(lat, lon, symbol, comment)
             BeaconFormat.MICE -> encodeMicE(lat, lon, comment)
         }
     }
 
-    private fun formatPlain(lat: Double, lon: Double, comment: String): String {
+    private fun formatPlain(lat: Double, lon: Double, symbol: Char, comment: String): String {
         val latDir = if (lat >= 0) "N" else "S"
         val lonDir = if (lon >= 0) "E" else "W"
         val absLat = kotlin.math.abs(lat)
@@ -438,17 +474,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val latMin = (absLat - latDeg) * 60.0
         val lonDeg = absLon.toInt()
         val lonMin = (absLon - lonDeg) * 60.0
-        return "!%02d%05.2f%s/%03d%05.2f%s%s".format(
-            latDeg, latMin, latDir, lonDeg, lonMin, lonDir, comment
+        return "!%02d%05.2f%s/%03d%05.2f%s$symbol$comment".format(
+            latDeg, latMin, latDir, lonDeg, lonMin, lonDir
         )
     }
 
-    private fun encodeCompressed(lat: Double, lon: Double, comment: String): String {
+    private fun encodeCompressed(lat: Double, lon: Double, symbol: Char, comment: String): String {
         val latV = ((90.0 - lat) * 380_926.0).toLong().coerceIn(0, 7_529_536)
         val lonV = ((lon + 180.0) * 190_463.0).toLong().coerceIn(0, 7_529_536)
         val latStr = encodeBase91(latV, 4)
         val lonStr = encodeBase91(lonV, 4)
-        val symbol = _beaconIcon.value.firstOrNull() ?: '>'
         return "!/$latStr$lonStr $symbol$comment"
     }
 
